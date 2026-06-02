@@ -84,6 +84,14 @@
     .nav-links a { color: var(--text-muted); font-size: 0.9rem; }
     .nav-links a:hover { color: var(--text); text-decoration: none; }
 
+    @media (max-width: 520px) {
+      nav { padding: 0 1rem; gap: 0.75rem; }
+      .nav-logo { font-size: 1rem; flex: 0 0 auto; }
+      .nav-links { gap: 0.75rem; min-width: 0; }
+      .nav-links a { font-size: 0.82rem; }
+      .nav-links .btn-outline { padding: 0.3rem 0.55rem; }
+    }
+
     .btn-outline {
       border: 1px solid var(--border);
       border-radius: 6px;
@@ -318,6 +326,8 @@
     @media (max-width: 720px) {
       .terminal-wrap { grid-template-columns: 1fr; }
       .steps::before { display: none; }
+      .terminal { font-size: 0.72rem; }
+      .terminal-body { padding: 1rem; }
     }
 
     .terminal {
@@ -345,7 +355,8 @@
     .terminal-dot.g { background: #28c840; }
     .terminal-title { color: var(--text-muted); font-size: 0.78rem; margin-left: auto; margin-right: auto; }
 
-    .terminal-body { padding: 1.25rem 1.25rem; }
+    .terminal-body { padding: 1.25rem 1.25rem; overflow-x: auto; }
+    .terminal-body pre { margin: 0; }
 
     .t-prompt  { color: var(--accent); }
     .t-cmd     { color: var(--text); }
@@ -366,6 +377,13 @@
     }
 
     @media (max-width: 720px) { .config-grid { grid-template-columns: 1fr; } }
+
+    @media (max-width: 520px) {
+      .terminal-body pre {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+    }
 
     .code-block {
       background: var(--bg-code);
@@ -597,7 +615,7 @@
   <div class="container">
     <div class="hero-badge">v0.1.0 — hackathon preview</div>
     <h1 class="hero-title">or<span>b</span>it</h1>
-    <p class="hero-tagline">Secret rotation without the panic. Provision, rotate, and revoke credentials across your entire infrastructure from one command.</p>
+    <p class="hero-tagline">Secret rotation without the panic. Orbit defaults to verified, journaled rotation across your infrastructure, with explicit overrides when an incident demands them.</p>
     <div class="hero-actions">
       <a href="#install" class="btn-primary">Get Started</a>
       <a href="https://github.com/grafana/orbit" class="btn-secondary">View on GitHub →</a>
@@ -632,12 +650,12 @@
       <div class="problem-card">
         <div class="icon">🔁</div>
         <h3>No safe iteration</h3>
-        <p>Without a dry-run, you can't verify what will change before changing it. One mistake during a rotation can make things worse.</p>
+        <p>Without a dry-run and default verification gates, you can't know what will change or whether revocation is safe before touching production.</p>
       </div>
       <div class="problem-card">
         <div class="icon">📋</div>
         <h3>Audit gaps</h3>
-        <p>Manual processes leave no record of what was rotated, when, and by whom — exactly the information an incident review needs.</p>
+        <p>Manual processes leave no resumable journal of what was rotated, where it stopped, and which non-secret IDs are needed for cleanup.</p>
       </div>
     </div>
   </div>
@@ -647,23 +665,23 @@
 <section id="how-it-works">
   <div class="container">
     <p class="section-label">How it works</p>
-    <h2 class="section-title">Three steps. One command.</h2>
-    <p class="section-sub">orbit uses declarative config files that live alongside your service definitions. Define once, rotate whenever.</p>
+    <h2 class="section-title">The safe path is the default path.</h2>
+    <p class="section-sub">orbit uses declarative config files that live alongside your service definitions. Define what is unique, inherit sane safety defaults, rotate whenever.</p>
     <div class="steps">
       <div class="step">
         <div class="step-number">1</div>
         <h3>Define</h3>
-        <p>Drop an <code>orbit.json</code> next to your service config. Declare the secret type, its source URL, and where to store it. Auth comes from your ambient environment — no credentials in the file.</p>
+        <p>Drop an <code>orbit.json</code> next to your service config. Declare the secret type, source URL, and storage path. Safety defaults like verification and grace periods are inherited automatically.</p>
       </div>
       <div class="step">
         <div class="step-number">2</div>
-        <h3>Verify</h3>
-        <p>Run <code>orbit rotate --dry-run</code> to see exactly what will change before anything touches production. Inspect scope across a single file or an entire directory tree.</p>
+        <h3>Preview</h3>
+        <p>Run <code>orbit rotate --dry-run</code> to see scope, source checks, storage read-back, and the effective grace period before anything mutates production.</p>
       </div>
       <div class="step">
         <div class="step-number">3</div>
         <h3>Rotate</h3>
-        <p>Drop <code>--dry-run</code> to execute. orbit creates the new secret, stores it in your backend, then revokes the old one. Clean, atomic, logged.</p>
+        <p>Drop <code>--dry-run</code> to execute. orbit creates, verifies, stores, waits for propagation, revokes, and records a resumable journal for the operation.</p>
       </div>
     </div>
   </div>
@@ -674,7 +692,7 @@
   <div class="container-wide">
     <div style="margin-bottom: 2.5rem;">
       <p class="section-label">In action</p>
-      <h2 class="section-title">From incident to rotated in seconds.</h2>
+      <h2 class="section-title">From incident to a safe rotation plan.</h2>
     </div>
     <div class="terminal-wrap">
 
@@ -683,27 +701,32 @@
           <span class="terminal-dot r"></span>
           <span class="terminal-dot y"></span>
           <span class="terminal-dot g"></span>
-          <span class="terminal-title">incident response — rotate all federal dev secrets</span>
+          <span class="terminal-title">incident response — rotate dev secrets</span>
         </div>
         <div class="terminal-body">
 <pre><span class="t-comment"># Check what will change first</span>
-<span class="t-prompt">$</span> <span class="t-cmd">orbit rotate</span> <span class="t-path">./environments/federal-dev/</span> <span class="t-flag">--dry-run</span>
+<span class="t-prompt">$</span> <span class="t-cmd">orbit rotate</span> <span class="t-path">./envs/dev/</span> <span class="t-flag">--dry-run</span>
 
-<span class="t-muted">[dry-run] orbit rotate ./environments/federal-dev/</span>
+<span class="t-muted">[dry-run] orbit rotate ./envs/dev/</span>
 <span class="t-blank"></span>
-  <span class="t-path">federal-dev/orbit.json</span>  <span class="t-muted">loki-writer-token</span>   <span class="t-warn">→ ROTATE</span>
-  <span class="t-path">federal-dev/orbit.json</span>  <span class="t-muted">mimir-writer-token</span>  <span class="t-warn">→ ROTATE</span>
-  <span class="t-path">federal-dev/orbit.json</span>  <span class="t-muted">oncall-gcom-token</span>   <span class="t-warn">→ ROTATE</span>
+  <span class="t-path">dev/orbit.json</span>  <span class="t-muted">loki-writer</span>   <span class="t-warn">→ ROTATE</span>
+    <span class="t-dim">verify, read-back, 300s grace</span>
+  <span class="t-path">dev/orbit.json</span>  <span class="t-muted">mimir-writer</span>  <span class="t-warn">→ ROTATE</span>
+    <span class="t-dim">verify, read-back, 300s grace</span>
+  <span class="t-path">dev/orbit.json</span>  <span class="t-muted">gcom-token</span>    <span class="t-warn">→ BLOCKED</span>
+    <span class="t-dim">verify unknown; required by default</span>
 <span class="t-blank"></span>
-<span class="t-muted">3 secrets would be rotated.</span>
+<span class="t-muted">2 secrets ready. 1 blocked until verification is resolved.</span>
 <span class="t-blank"></span>
-<span class="t-prompt">$</span> <span class="t-cmd">orbit rotate</span> <span class="t-path">./environments/federal-dev/</span>
+<span class="t-prompt">$</span> <span class="t-cmd">orbit rotate</span> <span class="t-path">./envs/dev/</span>
 
-<span class="t-ok">✓</span> <span class="t-muted">loki-writer-token</span>   <span class="t-ok">rotated</span>  <span class="t-dim">vault:loki/federal-dev/amcreds/token</span>
-<span class="t-ok">✓</span> <span class="t-muted">mimir-writer-token</span>  <span class="t-ok">rotated</span>  <span class="t-dim">vault:mimir/federal-dev/amcreds/token</span>
-<span class="t-ok">✓</span> <span class="t-muted">oncall-gcom-token</span>   <span class="t-ok">rotated</span>  <span class="t-dim">vault:irm/federal-dev/gcom/token</span>
+<span class="t-ok">✓</span> <span class="t-muted">loki-writer</span>   <span class="t-ok">created + verified + stored</span>
+<span class="t-ok">✓</span> <span class="t-muted">loki-writer</span>   <span class="t-ok">old revoked</span>  <span class="t-dim">op: rot_7f3a</span>
+<span class="t-ok">✓</span> <span class="t-muted">mimir-writer</span>  <span class="t-ok">created + verified + stored</span>
+<span class="t-ok">✓</span> <span class="t-muted">mimir-writer</span>  <span class="t-ok">old revoked</span>  <span class="t-dim">op: rot_7f3b</span>
+<span class="t-warn">!</span> <span class="t-muted">gcom-token</span>    <span class="t-warn">blocked before revoke</span>
 <span class="t-blank"></span>
-<span class="t-ok">3 secrets rotated in 4.2s</span></pre>
+<span class="t-muted">2 complete. 1 needs adapter verification or --skip-verification.</span></pre>
         </div>
       </div>
 
@@ -716,26 +739,25 @@
         </div>
         <div class="terminal-body">
 <pre><span class="t-comment"># New environment — provision secrets that don't exist yet</span>
-<span class="t-prompt">$</span> <span class="t-cmd">orbit provision</span> <span class="t-path">./environments/federal-ops/</span> <span class="t-flag">--dry-run</span>
+<span class="t-prompt">$</span> <span class="t-cmd">orbit provision</span> <span class="t-path">./envs/ops/</span> <span class="t-flag">--dry-run</span>
 
-<span class="t-muted">[dry-run] orbit provision ./environments/federal-ops/</span>
+<span class="t-muted">[dry-run] orbit provision ./envs/ops/</span>
 <span class="t-blank"></span>
-  <span class="t-muted">loki-writer-token</span>   <span class="t-warn">→ CREATE + STORE</span>  <span class="t-dim">(not found)</span>
-  <span class="t-muted">mimir-writer-token</span>  <span class="t-ok">→ SKIP</span>           <span class="t-dim">(already provisioned)</span>
-  <span class="t-muted">oncall-gcom-token</span>   <span class="t-warn">→ STORE ONLY</span>    <span class="t-dim">(exists, not in vault)</span>
+  <span class="t-muted">loki-writer</span>   <span class="t-warn">→ CREATE + STORE</span>  <span class="t-dim">(missing)</span>
+  <span class="t-muted">mimir-writer</span>  <span class="t-ok">→ VERIFY + SKIP</span>   <span class="t-dim">(stored)</span>
+  <span class="t-muted">gcom-token</span>    <span class="t-warn">→ STORE ONLY</span>      <span class="t-dim">(source exists)</span>
 <span class="t-blank"></span>
-<span class="t-prompt">$</span> <span class="t-cmd">orbit provision</span> <span class="t-path">./environments/federal-ops/</span>
+<span class="t-prompt">$</span> <span class="t-cmd">orbit provision</span> <span class="t-path">./envs/ops/</span>
 
-<span class="t-ok">✓</span> <span class="t-muted">loki-writer-token</span>   <span class="t-ok">created + stored</span>
-<span class="t-muted">–</span> <span class="t-muted">mimir-writer-token</span>  <span class="t-muted">already provisioned, skipped</span>
-<span class="t-ok">✓</span> <span class="t-muted">oncall-gcom-token</span>   <span class="t-ok">stored</span>
+<span class="t-ok">✓</span> <span class="t-muted">loki-writer</span>   <span class="t-ok">created + stored</span>
+<span class="t-ok">✓</span> <span class="t-muted">mimir-writer</span>  <span class="t-ok">verified + skipped</span>
+<span class="t-ok">✓</span> <span class="t-muted">gcom-token</span>    <span class="t-ok">stored</span>
 <span class="t-blank"></span>
-<span class="t-comment"># List everything orbit manages in this tree</span>
-<span class="t-prompt">$</span> <span class="t-cmd">orbit list</span> <span class="t-path">./environments/</span>
+<span class="t-comment"># Inspect a failed or blocked checkpoint</span>
+<span class="t-prompt">$</span> <span class="t-cmd">orbit status</span> <span class="t-path">rot_7f3c</span>
 
-  <span class="t-muted">federal-dev/orbit.json</span>  loki-writer-token   grafana-access-policy-token  <span class="t-dim">vault</span>
-  <span class="t-muted">federal-dev/orbit.json</span>  mimir-writer-token  grafana-access-policy-token  <span class="t-dim">vault</span>
-  <span class="t-muted">federal-ops/orbit.json</span>  loki-writer-token   grafana-access-policy-token  <span class="t-dim">vault</span></pre>
+  <span class="t-muted">phase:</span> <span class="t-dim">storage_verified</span>
+  <span class="t-muted">next:</span>  <span class="t-dim">resume after propagation check</span></pre>
         </div>
       </div>
 
@@ -785,12 +807,13 @@
 
       <div class="config-notes">
         <h3>One file. All the context.</h3>
-        <p>An <code style="font-family: var(--font-mono); font-size: 0.82rem; background: var(--bg-code); border: 1px solid var(--border); border-radius: 4px; padding: 0.1rem 0.4rem;">orbit.json</code> file lives alongside the service it belongs to in your repo. It describes <em>what</em> to rotate and <em>where</em> to store it — never <em>how</em> to authenticate.</p>
+        <p>An <code style="font-family: var(--font-mono); font-size: 0.82rem; background: var(--bg-code); border: 1px solid var(--border); border-radius: 4px; padding: 0.1rem 0.4rem;">orbit.json</code> file lives alongside the service it belongs to in your repo. It describes <em>what</em> to rotate and <em>where</em> to store it. The safest operational policy is inherited by default.</p>
         <ul>
           <li><strong>Auth is ambient.</strong> orbit resolves credentials from your environment — setup-context, <code style="font-family: var(--font-mono); font-size: 0.8rem;">VAULT_TOKEN</code>, gcloud, AWS — and only prompts when it can't find what it needs.</li>
           <li><strong>Multiple secrets per file.</strong> Group related secrets (e.g. all credentials for a Tanka environment) and rotate them as a batch, or target a single one with <code style="font-family: var(--font-mono); font-size: 0.8rem;">--secret &lt;name&gt;</code>.</li>
+          <li><strong>Sane defaults.</strong> Verification is required by default, rotation waits 300 seconds before revocation, and generated configs omit those defaults unless you choose an override.</li>
           <li><strong>No credentials in git.</strong> The config describes the secret's location and type — values never touch the file.</li>
-          <li><strong>Generate with a wizard.</strong> Run <code style="font-family: var(--font-mono); font-size: 0.8rem;">orbit generate</code> to create a config interactively without touching JSON by hand.</li>
+          <li><strong>Explicit escape hatches.</strong> Use <code style="font-family: var(--font-mono); font-size: 0.8rem;">--grace</code> or <code style="font-family: var(--font-mono); font-size: 0.8rem;">--skip-verification</code> when needed; orbit records the override in dry-run output and journals.</li>
         </ul>
       </div>
     </div>
@@ -804,20 +827,20 @@
     <h2 class="section-title">Everything you need for the full lifecycle.</h2>
     <div class="commands-grid">
       <div class="command-card">
-        <div class="cmd-line"><span class="cmd-name">orbit provision</span> <span class="cmd-args">[file|path]</span> <span class="cmd-flags">[--dry-run]</span></div>
-        <p>Idempotent bootstrap. Creates and stores secrets that don't exist yet. Skips anything already provisioned. Safe to run repeatedly.</p>
+        <div class="cmd-line"><span class="cmd-name">orbit provision</span> <span class="cmd-args">[file|path]</span> <span class="cmd-flags">[--force-create] [--skip-verification] [--dry-run]</span></div>
+        <p>Idempotent bootstrap. Creates and stores missing secrets, verifies already-stored secrets by default, and fails safely when source state is ambiguous.</p>
       </div>
       <div class="command-card">
-        <div class="cmd-line"><span class="cmd-name">orbit rotate</span> <span class="cmd-args">[file|path]</span> <span class="cmd-flags">[--dry-run]</span></div>
-        <p>Creates a new secret, stores it in your backend, then revokes the old one. Always produces a net-new credential.</p>
+        <div class="cmd-line"><span class="cmd-name">orbit rotate</span> <span class="cmd-args">[file|path]</span> <span class="cmd-flags">[--grace &lt;duration&gt;] [--skip-verification] [--dry-run]</span></div>
+        <p>Creates a new secret, verifies it, stores it, waits for propagation, then revokes the old one. Defaults to 300 seconds of grace and required verification.</p>
       </div>
       <div class="command-card">
-        <div class="cmd-line"><span class="cmd-name">orbit revoke</span> <span class="cmd-args">[file|path]</span> <span class="cmd-flags">[--dry-run]</span></div>
-        <p>Immediately invalidates the current secret at the source and removes it from storage. No replacement — use during containment.</p>
+        <div class="cmd-line"><span class="cmd-name">orbit revoke</span> <span class="cmd-args">[file|path]</span> <span class="cmd-flags">[--value &lt;val&gt;] [--revoke-ref &lt;id&gt;] [--dry-run]</span></div>
+        <p>Invalidates a secret without replacement, verifies revocation when supported, then removes storage. Uses revoke refs when APIs revoke by ID.</p>
       </div>
       <div class="command-card">
         <div class="cmd-line"><span class="cmd-name">orbit generate</span></div>
-        <p>Interactive wizard that asks questions about your secret type and storage backend, then writes a valid <code style="font-family: var(--font-mono); font-size: 0.8rem;">orbit.json</code> for you.</p>
+        <p>Interactive wizard that writes a valid <code style="font-family: var(--font-mono); font-size: 0.8rem;">orbit.json</code>, shows default safety policy, and only writes overrides when you choose them.</p>
       </div>
       <div class="command-card">
         <div class="cmd-line"><span class="cmd-name">orbit list</span> <span class="cmd-args">[file|path]</span></div>
@@ -826,6 +849,14 @@
       <div class="command-card">
         <div class="cmd-line"><span class="cmd-name">orbit validate</span> <span class="cmd-args">[file|path]</span></div>
         <p>Schema check only. Confirms every <code style="font-family: var(--font-mono); font-size: 0.8rem;">orbit.json</code> is well-formed and uses a registered adapter type.</p>
+      </div>
+      <div class="command-card">
+        <div class="cmd-line"><span class="cmd-name">orbit status</span> <span class="cmd-args">[operation-id]</span></div>
+        <p>Shows active, failed, and completed operation journals without exposing raw secret values.</p>
+      </div>
+      <div class="command-card">
+        <div class="cmd-line"><span class="cmd-name">orbit resume</span> <span class="cmd-args">&lt;operation-id&gt;</span> <span class="cmd-flags">[--dry-run]</span></div>
+        <p>Continues a failed operation from the last safe checkpoint without repeating completed side effects.</p>
       </div>
     </div>
   </div>
@@ -897,17 +928,21 @@
       <div class="extend-text">
         <p class="section-label">Extensibility</p>
         <h2>Adding a new secret type takes one file.</h2>
-        <p>orbit's adapter model is built on Rust traits. Implement <code style="font-family: var(--font-mono); font-size: 0.82rem; color: var(--accent);">RotateSecret</code>, register it, and your new type is available to every orbit command. The traits are intentionally small.</p>
-        <p>Adapters that only support creation (write-once tokens with no revocation API) implement the lighter <code style="font-family: var(--font-mono); font-size: 0.82rem; color: var(--accent);">ProvisionSecret</code> trait and work with <code style="font-family: var(--font-mono); font-size: 0.82rem;">orbit provision</code>.</p>
+        <p>orbit's adapter model is built on Rust traits. Implement <code style="font-family: var(--font-mono); font-size: 0.82rem; color: var(--accent);">RotateSecret</code>, register it, and your new type gets dry-run planning, default verification gates, journals, status, and resume support.</p>
+        <p>Adapters return a secret value plus a non-secret revoke reference, so orbit can clean up safely even when an API revokes by token ID, key ID, or version instead of by raw value.</p>
       </div>
       <div class="code-block">
         <div class="code-block-header">
           <span class="file-icon" style="color: #f0883e;">◈</span>
           src/adapters/my_token.rs
         </div>
-        <pre style="font-family: var(--font-mono); font-size: 0.8rem; line-height: 1.7; padding: 1.25rem; overflow-x: auto;"><span class="r-keyword">impl</span> <span class="r-trait">RotateSecret</span> <span class="r-keyword">for</span> <span class="r-type">MyTokenAdapter</span> <span class="r-punct">{</span>
+        <pre style="font-family: var(--font-mono); font-size: 0.8rem; line-height: 1.7; padding: 1.25rem; overflow-x: auto;"><span class="r-keyword">impl</span> <span class="r-trait">ProvisionSecret</span> <span class="r-keyword">for</span> <span class="r-type">MyTokenAdapter</span> <span class="r-punct">{</span>
   <span class="r-keyword">fn</span> <span class="r-fn">type_name</span><span class="r-punct">()</span> <span class="r-punct">-></span> <span class="r-punct">&</span><span class="r-keyword">'static</span> <span class="r-type">str</span> <span class="r-punct">{</span>
     <span class="r-str">"my-token-type"</span>
+  <span class="r-punct">}</span>
+
+  <span class="r-keyword">fn</span> <span class="r-fn">auth_schema</span><span class="r-punct">()</span> <span class="r-punct">-></span> <span class="r-type">AuthSchema</span> <span class="r-punct">{</span>
+    <span class="r-type">AuthSchema</span><span class="r-punct">::</span><span class="r-fn">token</span><span class="r-punct">(</span><span class="r-str">"MY_API_TOKEN"</span><span class="r-punct">)</span>
   <span class="r-punct">}</span>
 
   <span class="r-keyword">fn</span> <span class="r-fn">create</span><span class="r-punct">(</span>
@@ -915,13 +950,19 @@
     config<span class="r-punct">:</span> <span class="r-punct">&</span><span class="r-type">AdapterConfig</span><span class="r-punct">,</span>
     auth<span class="r-punct">:</span> <span class="r-punct">&</span><span class="r-type">AuthContext</span><span class="r-punct">,</span>
   <span class="r-punct">)</span> <span class="r-punct">-></span> <span class="r-type">Result</span><span class="r-punct">&lt;</span><span class="r-type">Secret</span><span class="r-punct">&gt; {</span>
-    <span class="r-comment">// call your API here</span>
-    <span class="r-keyword">let</span> token <span class="r-punct">=</span> api<span class="r-punct">::</span><span class="r-fn">create_token</span><span class="r-punct">(</span><span class="r-punct">&</span>config<span class="r-punct">.</span>url<span class="r-punct">,</span> <span class="r-punct">&</span>auth<span class="r-punct">.</span>token<span class="r-punct">);</span>
-    <span class="r-type">Ok</span><span class="r-punct">(</span><span class="r-type">Secret</span><span class="r-punct">::</span><span class="r-fn">new</span><span class="r-punct">(</span>token<span class="r-punct">))</span>
+    <span class="r-keyword">let</span> token <span class="r-punct">=</span> api<span class="r-punct">::</span><span class="r-fn">create_token</span><span class="r-punct">(</span><span class="r-punct">&</span>config<span class="r-punct">.</span>url<span class="r-punct">,</span> auth<span class="r-punct">);</span>
+    <span class="r-type">Ok</span><span class="r-punct">(</span><span class="r-type">Secret</span><span class="r-punct">::</span><span class="r-fn">new</span><span class="r-punct">(</span>token<span class="r-punct">.</span>value<span class="r-punct">)</span>
+      <span class="r-punct">.</span><span class="r-fn">with_revoke_ref</span><span class="r-punct">(</span>token<span class="r-punct">.</span>id<span class="r-punct">))</span>
   <span class="r-punct">}</span>
 
+  <span class="r-keyword">fn</span> <span class="r-fn">verify</span><span class="r-punct">(</span><span class="r-punct">&</span><span class="r-self">self</span><span class="r-punct">,</span> secret<span class="r-punct">:</span> <span class="r-punct">&</span><span class="r-type">Secret</span><span class="r-punct">,</span> <span class="r-punct">...</span><span class="r-punct">)</span> <span class="r-punct">-></span> <span class="r-type">Result</span><span class="r-punct">&lt;</span><span class="r-type">VerificationStatus</span><span class="r-punct">&gt; {</span>
+    api<span class="r-punct">::</span><span class="r-fn">verify_token</span><span class="r-punct">(</span>secret<span class="r-punct">)</span>
+  <span class="r-punct">}</span>
+<span class="r-punct">}</span>
+
+<span class="r-keyword">impl</span> <span class="r-trait">RotateSecret</span> <span class="r-keyword">for</span> <span class="r-type">MyTokenAdapter</span> <span class="r-punct">{</span>
   <span class="r-keyword">fn</span> <span class="r-fn">revoke</span><span class="r-punct">(</span><span class="r-punct">&</span><span class="r-self">self</span><span class="r-punct">,</span> secret<span class="r-punct">:</span> <span class="r-punct">&</span><span class="r-type">Secret</span><span class="r-punct">,</span> <span class="r-punct">...</span><span class="r-punct">)</span> <span class="r-punct">-></span> <span class="r-type">Result</span><span class="r-punct">&lt;()&gt; {</span>
-    api<span class="r-punct">::</span><span class="r-fn">delete_token</span><span class="r-punct">(</span><span class="r-punct">&</span>secret<span class="r-punct">.</span>value<span class="r-punct">)</span>
+    api<span class="r-punct">::</span><span class="r-fn">delete_token</span><span class="r-punct">(</span>secret<span class="r-punct">.</span>revoke_ref<span class="r-punct">())</span>
   <span class="r-punct">}</span>
 <span class="r-punct">}</span></pre>
       </div>
