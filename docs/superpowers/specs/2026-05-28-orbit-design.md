@@ -15,21 +15,33 @@ metadata:
 
 ---
 
+## Design Philosophy
+
+**Make the Right way the Easy way.** Orbit should default to the safest operational behavior we know how to provide, so a normal operator does not have to remember every guardrail during an incident. Config should only need to specify what is unique about a secret. Safety policy, verification gates, redaction, journaling, and sane retry behavior should be built in by default and overridable only through explicit config or CLI flags that show up in dry-run output and operation journals.
+
+---
+
 ## Commands
 
 ```
 orbit generate                                           # interactive wizard → writes orbit.json
 orbit list      [file|path]                              # list secrets, read-only, no side effects
 orbit validate  [file|path]                              # schema check only, no side effects
-orbit provision [file|path] [--secret <name>] [--dry-run]  # idempotent bootstrap
-orbit rotate    [file|path] [--secret <name>] [--dry-run]  # create new + store + revoke old
-orbit revoke    [file|path] [--secret <name>] [--value <val>] [--dry-run]  # revoke at source + remove from storage
+orbit provision [file|path] [--secret <name>] [--force-create] [--skip-verification] [--dry-run]  # idempotent bootstrap
+orbit rotate    [file|path] [--secret <name>] [--grace <duration>] [--skip-verification] [--dry-run]  # create new + store + verify + revoke old
+orbit revoke    [file|path] [--secret <name>] [--value <val>] [--revoke-ref <id>] [--dry-run]  # revoke at source + remove from storage
+orbit status    [operation-id]                           # inspect in-progress/failed operations
+orbit resume    <operation-id> [--dry-run]               # continue a failed operation from its safe checkpoint
 orbit list-types                                         # show all registered adapter types
 ```
 
-**Path resolution:** if given a directory, orbit recursively finds all `orbit.json` files and processes each. `--secret <name>` scopes to a single named secret within a file; ignored when processing a directory.
+**Path resolution:** if given a directory, orbit recursively finds all `orbit.json` files and processes each. `--secret <name>` filters the discovered secrets by name for both file and directory inputs. If no matching secret is found, orbit exits non-zero. If multiple files contain the same secret name, orbit processes all matching entries and shows the full file/name pair in the plan before mutating anything.
 
-**`--dry-run`:** runs all read/check operations (`exists()`, `fetch()`) but never calls `create()`, `store()`, `revoke()`, or `delete()`. Prints what would change.
+**`--dry-run`:** runs all read/check operations (`exists()`, `fetch()`) but never calls `create()`, `store()`, `revoke()`, or `delete()`. Prints what would change, which verification gates would run, and whether the operation would wait for a grace period before revocation.
+
+**Path defaults:** read-only commands (`list`, `validate`) default to the current directory when no path is supplied. Mutating commands default to `./orbit.json` only when that exact file exists in the current directory; otherwise they require an explicit file or directory path. This keeps the common local case easy without accidentally rotating an entire tree.
+
+**Safety defaults:** `provision` verifies existing stored secrets when the adapter supports verification. `rotate` uses `grace_seconds = 300` and `require_verification = true` when a secret omits the `rotation` block. `--grace <duration>` overrides the grace period for one command. `--skip-verification` overrides required verification for one command, but the override is printed in dry-run output and recorded in the operation journal.
 
 ---
 
@@ -115,13 +127,68 @@ Each entry in `credentials` fetches one value and names it. All resolved values 
 | `path` | yes | Path to the secret in the backend |
 | `field` | no | Specific field within that secret. If omitted, the entire secret value is used. |
 
-The adapter declares (via `options_schema()`) what keys it expects from `authMap`. The config does not need to specify how credentials are presented to the target API — that is the adapter's responsibility.
+The adapter declares expected auth keys, environment fallbacks, and prompt labels via `auth_schema()`. The config does not need to specify how credentials are presented to the target API — that is the adapter's responsibility.
+
+**`rotation` block — optional safety override:**
+
+Most configs should omit `rotation` and inherit the defaults:
+
+```json
+"rotation": {
+  "grace_seconds": 300,
+  "require_verification": true
+}
+```
+
+Use the block only when a secret needs a different policy:
+
+```json
+"rotation": {
+  "grace_seconds": 900,
+  "require_verification": true
+}
+```
+
+| Field | Required | Default | Description |
+|-------|----------|---------|-------------|
+| `grace_seconds` | no | `300` | Minimum time to wait after storing a new secret before revoking the old one. Allows Vault sync, ExternalSecrets reconciliation, pod reloads, and client caches to observe the new value. Can be overridden for one run with `--grace`. |
+| `require_verification` | no | `true` | When true, `rotate` must verify the new secret at the source and verify storage read-back before revoking the old secret. Can be disabled in config or for one run with `--skip-verification`, but the override is logged. |
+
+If the adapter or storage backend cannot verify a required step, orbit stops before revocation and reports the missing capability. Operators can either add the missing check or explicitly set `require_verification` to false after externally verifying propagation.
+
+**Default resolution:** orbit resolves each secret into an effective config before any command runs:
+
+1. Start with built-in defaults (`grace_seconds = 300`, `require_verification = true`).
+2. Apply any values from the secret's `rotation` block.
+3. Apply one-run CLI overrides such as `--grace` and `--skip-verification`.
+4. Print the effective policy in `--dry-run` and record it in the operation journal.
 
 ---
 
 ## Traits
 
 Three traits, separated by operation so adapters can implement only what they support.
+
+### `Secret` — stored value plus revoke identity
+
+```rust
+struct Secret {
+    /// Sensitive value written to the storage backend. Must redact in logs/debug output.
+    value: SecretString,
+
+    /// Stable non-secret reference used for revocation when APIs revoke by ID/key/version
+    /// rather than by raw value. Examples: Grafana token id, AWS access key id, GCP key id.
+    revoke_ref: Option<String>,
+
+    /// Adapter-specific non-secret metadata that helps operators audit and resume operations.
+    metadata: BTreeMap<String, String>,
+
+    created_at: Option<DateTime<Utc>>,
+    expires_at: Option<DateTime<Utc>>,
+}
+```
+
+Storage backends must persist the value and enough non-secret metadata to revoke or audit later. If an adapter requires `revoke_ref` and a stored secret does not have it, `revoke` fails with an actionable error instead of guessing from the raw value.
 
 ### `ProvisionSecret` — used by `provision`
 
@@ -132,6 +199,9 @@ trait ProvisionSecret {
     /// Fields this adapter needs in "options" — drives the `generate` wizard
     fn options_schema() -> Vec<OptionField>;
 
+    /// Credentials this adapter needs — drives auth resolution and the `generate` wizard
+    fn auth_schema() -> AuthSchema;
+
     /// Check whether the secret exists in the source system
     fn exists(&self, config: &AdapterConfig, auth: &AuthContext) -> Result<bool>;
 
@@ -141,6 +211,10 @@ trait ProvisionSecret {
 
     /// Create a new secret in the source system
     fn create(&self, config: &AdapterConfig, auth: &AuthContext) -> Result<Secret>;
+
+    /// Verify that a secret exists and is usable at the source system.
+    /// Defaults to Unknown for APIs that cannot validate without using the secret.
+    fn verify(&self, secret: &Secret, config: &AdapterConfig, auth: &AuthContext) -> Result<VerificationStatus>;
 }
 ```
 
@@ -148,8 +222,13 @@ trait ProvisionSecret {
 
 ```rust
 trait RotateSecret: ProvisionSecret {
-    /// Revoke/invalidate a secret in the source system
+    /// Revoke/invalidate a secret in the source system.
+    /// Uses Secret.revoke_ref when the API revokes by id/key/version.
     fn revoke(&self, secret: &Secret, config: &AdapterConfig, auth: &AuthContext) -> Result<()>;
+
+    /// Verify that a previously revoked secret is no longer usable.
+    /// Defaults to Unknown when the source API cannot verify revocation.
+    fn verify_revoked(&self, secret: &Secret, config: &AdapterConfig, auth: &AuthContext) -> Result<VerificationStatus>;
 }
 ```
 
@@ -177,6 +256,36 @@ struct AuthContext {
 }
 ```
 
+### `AuthSchema` — for auth resolution and the `generate` wizard
+
+```rust
+struct AuthSchema {
+    fields: Vec<AuthField>,
+}
+
+struct AuthField {
+    key: &'static str,
+    description: &'static str,
+    required: bool,
+    env_vars: Vec<&'static str>,
+    prompt: PromptKind,  // Secret | Text | Confirm
+}
+```
+
+`auth_schema()` is separate from `options_schema()` because auth controls how orbit authenticates to the source API, while options control what orbit creates there.
+
+### `VerificationStatus` — source/storage check result
+
+```rust
+enum VerificationStatus {
+    Verified,
+    NotVerified(String),
+    Unknown(String),
+}
+```
+
+`Unknown` is acceptable for dry-run and optional checks. It blocks revocation when the effective `require_verification` policy requires a positive verification.
+
 ### `OptionField` — for the `generate` wizard
 
 ```rust
@@ -190,51 +299,112 @@ struct OptionField {
 
 ---
 
+## Operational Safety and Recovery
+
+Rotation is treated as a resumable operation, not a single best-effort script. Every mutating command creates a redacted operation journal before its first side effect and updates the journal after each step.
+
+**Journal contents:**
+
+| Field | Description |
+|-------|-------------|
+| `operation_id` | Stable ID printed in command output and accepted by `orbit status` / `orbit resume` |
+| `config_path`, `secret_name`, `secret_type` | Human-readable scope of the operation |
+| `phase` | Last completed phase: `locked`, `old_fetched`, `new_created`, `new_stored`, `storage_verified`, `propagation_verified`, `old_revoked`, `complete` |
+| `old_revoke_ref`, `new_revoke_ref` | Non-secret IDs needed to audit or clean up source-system credentials |
+| `storage_ref` | Backend and path/key where the new secret was stored |
+| `error` | Last error, if the operation stopped before completion |
+
+Journals never contain raw secret values. If `create()` succeeds but `store()` cannot complete after retries, orbit attempts to revoke the newly-created secret before exiting. If that cleanup also fails, the journal records the new `revoke_ref` as an orphaned source credential and `orbit resume` retries cleanup.
+
+**Locking:** before any mutating command, orbit acquires a per-secret lock keyed by `(config_path, secret_name, storage_ref)`. Concurrent attempts to mutate the same secret fail fast and point to the active operation ID. Directory operations acquire locks one secret at a time and release each lock after that secret reaches a terminal state.
+
+**Propagation:** `rotate` must not revoke the old secret until:
+
+1. The new secret has been created successfully.
+2. The adapter verifies the new secret when verification is supported or required.
+3. The new secret has been stored.
+4. The storage backend can read back the same secret metadata/value shape that was just written.
+5. The effective grace period has elapsed, or an adapter/storage-specific propagation check has succeeded.
+
+If any required safety check cannot be performed, orbit stops before revocation and leaves the old secret valid.
+
 ## Command Behaviors
 
 ### `orbit provision` — idempotent bootstrap
 
 ```
-                    ┌─ exists in storage? ──YES──→ report "already provisioned", exit 0
+                    ┌─ exists in storage? ──YES──→ verify source if supported + report
 config loaded ──────┤
-                    └─ NO ──→ exists in source? ──YES──→ fetch_current* + store
+                    └─ NO ──→ exists in source? ──YES──→ fetch_current* + store + verify read-back
                                                 └─ NO ──→ create + store
 
-* If fetch_current returns None: create new + store. No revoke — nothing existed before.
+* If fetch_current returns None: fail with "source secret exists but value cannot be fetched".
+  Use --force-create to create a replacement intentionally, leaving an audit trail in the journal.
 ```
 
-### `orbit rotate` — always creates new and revokes old
+By default, provision checks that a stored secret still exists and is usable in the source system when the adapter supports verification. If verification fails, orbit exits non-zero and recommends `rotate` or manual cleanup. `--skip-verification` skips this source check for one run and records the override in the journal.
+
+### `orbit rotate` — creates new, verifies propagation, then revokes old
 
 1. Load + validate config
 2. Resolve auth: fetch from backend (`auth` block) → env var → prompt
-3. `storage.fetch()` → retrieve current secret value (needed for revoke in step 6)
-4. `adapter.create()` → create new secret
-5. `storage.store()` → write new secret to backend
-6. `adapter.revoke(old)` → invalidate old secret
-   - If step 3 returned nothing (no secret in storage yet): warn "no existing secret found to revoke, proceeding with create + store only" and skip revoke. Suggest running `orbit provision` for first-time setup.
-7. Report result
+3. Acquire per-secret lock and create operation journal
+4. `storage.fetch()` → retrieve current secret value and `revoke_ref` for old-secret cleanup
+5. `adapter.create()` → create new secret and capture its `revoke_ref`
+6. `adapter.verify(new)` → confirm the new secret exists/is usable when effective policy requires it
+7. `storage.store(new)` → write new secret to backend
+8. `storage.fetch()` → verify read-back from backend
+9. Wait for the effective grace period or an adapter/storage propagation check
+10. `adapter.revoke(old)` → invalidate old secret
+    - If step 4 returned nothing: warn "no existing secret found to revoke, proceeding with create + store only" and mark the operation as first-time bootstrap.
+11. `adapter.verify_revoked(old)` → confirm old secret is rejected when supported
+12. Mark journal complete and release lock
+
+If any step fails, orbit prints the operation ID and the next safe action. `orbit resume <operation-id>` continues from the last safe checkpoint rather than repeating completed side effects.
 
 ### `orbit revoke` — kill a secret without replacement
 
 ```
 config loaded → storage.fetch()
                     │
-                    ├─ found → adapter.revoke() → storage.delete() → report
+                    ├─ found → adapter.revoke() → verify revoked → storage.delete() → report
                     │
                     └─ not found → warn "nothing stored"
-                                   (--value flag allows direct input as fallback)
+                                   (--value and --revoke-ref allow direct input as fallback)
 ```
+
+`--value` supplies a raw secret when the adapter can revoke by value. `--revoke-ref` supplies a non-secret ID/key/version when the adapter revokes by reference. If an adapter requires a reference and neither storage nor CLI input provides one, revoke fails before deleting anything from storage.
+
+### `orbit status` and `orbit resume` — inspect and continue safe checkpoints
+
+`orbit status` lists active, failed, and recently completed journals without printing raw secrets. Given an operation ID, it shows the secret scope, last completed phase, recorded revoke refs, current error, and recommended next command.
+
+`orbit resume <operation-id>` reloads the journal and continues only from phases that can be safely retried:
+
+| Last phase | Resume behavior |
+|------------|-----------------|
+| `new_created` | Revoke the new source credential as orphan cleanup, unless the adapter can re-fetch the created value by `new_revoke_ref` |
+| `new_stored` | Read back storage, then continue propagation verification |
+| `storage_verified` | Continue propagation wait/check, then revoke old |
+| `old_revoked` | Retry storage delete or final verification |
+| `complete` | Report already complete and exit 0 |
+
+Resume never repeats `create()` for the same operation ID.
 
 ### `orbit generate` — wizard flow
 
 1. Select secret type (from registered adapters via `list-types`)
 2. Prompt for each field in `adapter.options_schema()`
-3. Ask: does this API require a credential stored in a backend? If yes:
+3. Prompt for each auth field in `adapter.auth_schema()`:
+   - Offer env var fallback names
+   - Offer backend-backed credential lookup for sensitive fields
+4. If the operator chooses backend-backed auth:
    - Select backend type (`vault`, `1password`)
-   - Prompt for path and field name
-4. Select storage backend
-5. Prompt for storage path/key
-6. Write `orbit.json`
+   - Prompt for path and field name for each required credential
+5. Select storage backend
+6. Prompt for storage path/key
+7. Show rotation safety defaults (`grace_seconds = 300`, `require_verification = true`) and ask only if the operator wants to override them
+8. Write `orbit.json`, omitting default-valued safety settings unless an override was chosen
 
 ### `orbit list` — read-only summary
 
@@ -250,10 +420,13 @@ environments/dev/orbit.json       mimir-writer-token    grafana-access-policy-to
 [dry-run] orbit rotate ./environments/
 
   environments/dev/orbit.json  loki-writer-token    grafana-access-policy-token  → ROTATE
+    checks: source verify, storage read-back, 300s grace, revoke old
   environments/dev/orbit.json  mimir-writer-token   grafana-access-policy-token  → ROTATE
+    checks: source verify, storage read-back, 300s grace, revoke old
   environments/prod/orbit.json slack-oncall-token   slack-token                  → ROTATE
+    checks: source verify unknown, storage read-back, 300s grace → BLOCKED if verification is required
 
-3 secrets would be rotated. Run without --dry-run to apply.
+2 secrets are ready to rotate. 1 secret is blocked until verification policy is resolved.
 ```
 
 ---
@@ -267,6 +440,8 @@ orbit/
 │   ├── main.rs
 │   ├── cli.rs                        # clap command definitions
 │   ├── config.rs                     # orbit.json loading, validation, path walking
+│   ├── journal.rs                    # redacted operation journal + resume checkpoints
+│   ├── locks.rs                      # per-secret mutation locks
 │   ├── adapters/
 │   │   ├── mod.rs                    # ProvisionSecret + RotateSecret traits + registry
 │   │   ├── grafana_access_policy.rs  # type: grafana-access-policy-token
@@ -282,6 +457,8 @@ orbit/
 │   │   ├── provision.rs
 │   │   ├── rotate.rs
 │   │   ├── revoke.rs
+│   │   ├── status.rs
+│   │   ├── resume.rs
 │   │   ├── generate.rs
 │   │   ├── list.rs
 │   │   └── validate.rs
@@ -318,7 +495,18 @@ orbit/
 ## Verification
 
 - `cargo test` — unit tests per adapter (mock HTTP, assert secret shape)
+- Unit tests assert `Secret` debug/log output redacts `value` and preserves `revoke_ref`
+- Unit tests for journal serialization prove raw secret values are never written to disk
+- Command tests cover failure checkpoints: create succeeds/store fails, store succeeds/revoke fails, revoke succeeds/delete fails
+- Command tests prove omitted `rotation` config resolves to `grace_seconds = 300` and `require_verification = true`
+- Command tests prove `--grace` and `--skip-verification` override the effective policy and are recorded in dry-run output/journals
+- Command tests prove `rotate` stops before revocation when required verification is unavailable or fails
+- Command tests prove `provision` verifies existing stored secrets by default when supported
+- Command tests prove `provision` fails when source exists but `fetch_current()` returns `None`, unless `--force-create` is explicit
+- Command tests prove directory `--secret <name>` filters matching entries and errors on no match
+- Generate tests prove default-valued safety settings are omitted from `orbit.json`, while non-default overrides are written
 - `orbit validate examples/` — all example configs pass schema check
 - `orbit list examples/` — all adapters listed correctly
-- `orbit provision --dry-run examples/grafana-access-policy-token.orbit.json` — prints expected state without calling APIs
-- End-to-end: `orbit rotate` against dev Loki instance, verify new token written to Vault, old token rejected by API
+- `orbit provision --dry-run examples/grafana-access-policy-token.orbit.json` — prints expected state and default verification checks without calling mutating APIs
+- `orbit rotate --dry-run examples/grafana-access-policy-token.orbit.json` — prints verification gates and grace policy without calling mutating APIs
+- End-to-end: `orbit rotate` against dev Loki instance, verify new token written to Vault, storage read-back succeeds, workloads have time to observe the new value, old token is rejected by API, and `orbit status <operation-id>` reports `complete`
